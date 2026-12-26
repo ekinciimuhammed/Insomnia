@@ -1,0 +1,113 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{booktabs}
+\usepackage{microtype}
+\usepackage[skip=6pt]{caption}
+\usepackage[hidelinks]{hyperref}
+\title{Automatic Wakefulness for Agent Workloads and macOS~15 Support in Insomnia:\\ A Test Report}
+\author{\texttt{ekinciimuhammed}}
+\date{27 December 2026}
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent This report evaluates pull request \#226 for Insomnia, which adds macOS~15 support and Auto, an optional mode that keeps a Mac awake only while work is running. On one MacBook Pro with macOS~15.8.5, 1{,}740 of 1{,}763 tests passed, 9 failed and 14 were skipped. One failure came from the change and has been corrected, one was intermittent, and seven also occur without Auto. Agent activity was noticed after a median of 1.28~s. In a 71~s lid closure the system log shows no sleep. macOS~26 and 27 were not tested.
+\end{abstract}
+
+\section{Introduction}
+Closing the lid of a MacBook suspends coding agents, downloads and builds. Insomnia prevents this for a duration the user enters. The change under test makes two additions:
+\begin{enumerate}
+  \item \textbf{macOS~15 support.} One build selects the behaviour for the running system.
+  \item \textbf{Auto.} A session starts when work starts and ends 60~s after the last work stops. It is off by default.
+\end{enumerate}
+We ask whether the change breaks existing behaviour, how quickly Auto reacts, and whether the Mac stays awake and later sleeps as intended.
+
+\section{Method}
+\subsection{Environment}
+All tests ran on one MacBook Pro (Mac15,6, Apple M3~Pro) with macOS 15.8.5 (24H350) and Swift 6.1.2, on battery. The code was a clean clone of commit \texttt{f0ff180}. The corrected test is in commit \texttt{b67951d}.
+
+\subsection{Test suite}
+Xcode was not available, so XCTest was replaced by a small stand-in with the same assertions, expectations and set-up order. The suite was compiled in Swift~5 language mode, and four test files needed small edits to compile. One of them uses \texttt{posix\_spawn\_file\_actions\_addchdir}, which the macOS~15 SDK does not declare. Application code was not edited.
+
+Of 1{,}897 tests, 134 were left out: \texttt{UIStatusTests}, \texttt{UIStartupTests} and \texttt{KeychainStoreTests}, which the project does not run on personal Macs. Each failing test was repeated three times alone, and once on the preceding commit, which has macOS~15 support but not Auto.
+
+\subsection{Measurements}
+Detection delay was measured in a separate process that ran only the detection code. A simulated Claude Code status file was switched ten times each way, and ten terminal commands were started at varying intervals. Lid and sleep behaviour come from normal use of the installed application, using its log and \texttt{pmset -g log}.
+
+\section{Results}
+\subsection{Test suite}
+\begin{table}[h]
+\centering
+\caption{Results of the full run on \texttt{f0ff180}.}
+\begin{tabular}{lr}
+\toprule
+Outcome & Tests \\
+\midrule
+Passed & 1{,}740 \\
+Failed & 9 \\
+Skipped (\texttt{tmux} not installed) & 14 \\
+\midrule
+Total & 1{,}763 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{The nine failures. ``Before Auto'' is the result on the preceding commit.}
+\small
+\begin{tabular}{p{4.1cm}lp{7.2cm}}
+\toprule
+Test class & Before Auto & Assessment \\
+\midrule
+\texttt{MenuBarSpacingTests} & passes & Caused by the change: the Auto button widens the row. Expected width updated; now passes. \\
+\texttt{PowerMonitorTests} & passes & Intermittent: passed 3 of 3 repeats alone. \\
+\texttt{RecoveryScriptTests} (2) & fails & Malformed records are still refused, but \texttt{plutil} on macOS~15 rejects them earlier, with a different message. \\
+\texttt{ClosedLidSleepTests}, \texttt{MenuClickEventTests}, \texttt{MinimalModeTests}, \texttt{PopoverStyleTests}, \texttt{SettingsTests} & fails & Not caused by Auto. The cause, macOS~15 or the XCTest stand-in, was not determined. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Reaction time and cost}
+\begin{table}[h]
+\centering
+\caption{Detection delay and cost of one process scan.}
+\begin{tabular}{lrrrr}
+\toprule
+Quantity & $n$ & Median & Min. & Max. \\
+\midrule
+Agent starts working (s) & 10 & 1.28 & 0.82 & 1.67 \\
+Agent stops working (s) & 10 & 1.26 & 0.82 & 1.69 \\
+Terminal command starts (s) & 10 & 5.63 & 3.31 & 10.45 \\
+Process scan, 703 processes (ms) & 100 & 3.52 & 3.46 & 21.83 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\noindent After detection, the application takes about 5~s more to confirm that sleep is disabled. In an earlier 50~s run with a session and terminal detection active, the application used 0.14~s of CPU time, or about 0.3\% of one core.
+
+\subsection{Lid and sleep behaviour}
+\begin{itemize}
+  \item \textbf{Lid closed for 71~s} during an automatic session, on an earlier build of this change. The display was darkened, the screen locked and Low Power Mode enabled. All were reversed on opening, with brightness back at 0.492. The system log has no sleep entry in this period.
+  \item \textbf{Sleep after work.} Twice, the Mac went to idle sleep 84~s and 70~s after Auto had ended its session.
+\end{itemize}
+
+\subsection{Defects found on macOS~15}
+\begin{itemize}
+  \item \textbf{Endless loop in the recovery script.} \texttt{plutil} on macOS~15 prints the error for a missing key to standard output, and the script read it as a value. On a file with no entries, the original loop was still running at the test limit of 200 steps. The corrected one stops at 0.
+  \item \textbf{Crash at session start.} Notification callbacks trapped off the main thread. Four crash reports predate the correction and none has appeared since.
+\end{itemize}
+
+\section{Limitations}
+\begin{itemize}
+  \item One Mac and one macOS version were used. macOS~26 and 27 are untested.
+  \item The XCTest stand-in is not the official framework, so continuous integration should confirm the results.
+  \item The lid result is a single short closure on an earlier build, not a clean install of the final commit.
+  \item Real Codex and OpenCode sessions, the lid summary, the jump to a terminal tab and the plugged-in display option were not tested in real use.
+  \item Claude Code reports itself as idle while it waits for a background task. Auto can then end the session although that task is still running.
+  \item An attempt to time whole application copies in parallel was discarded, because the copies shared one power setting and one recovery service.
+\end{itemize}
+
+\section{Conclusion}
+On macOS~15 the change caused one test failure, which was an outdated expected width and is corrected. Auto noticed agents within two seconds, the Mac stayed awake in the recorded lid closure, and it slept normally after work ended. Before merging, the suite should pass on macOS~26 and 27, and the lid checks should be repeated on the final commit.
+
+\end{document}
